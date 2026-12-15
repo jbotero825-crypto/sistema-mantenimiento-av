@@ -1,0 +1,54 @@
+# Mantiene despierta la base de datos (Supabase, plan gratuito).
+# Supabase pausa los proyectos gratuitos que pasan ~7 días sin actividad;
+# cuando eso pasa, nadie puede iniciar sesión en el sistema.
+# Esta tarea hace una consulta pequeña cada día para que eso no ocurra.
+# Si la consulta falla (por ejemplo, porque el proyecto ya se pausó),
+# GitHub le envía un correo al dueño del repositorio avisando del fallo.
+
+name: Mantener activa la base de datos
+
+on:
+  schedule:
+    - cron: "17 13 * * *"   # todos los días, 8:17 a. m. hora de Colombia
+  workflow_dispatch:          # permite ejecutarla a mano desde la pestaña Actions
+
+permissions:
+  contents: read
+  actions: write              # para que GitHub no desactive esta tarea por inactividad
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Descargar el sistema
+        uses: actions/checkout@v4
+
+      - name: Consultar la base de datos
+        run: |
+          set -eu
+          # Usa la misma conexión pública que ya trae index.html
+          URL=$(grep -oP 'const SUPABASE_URL="\K[^"]+' index.html | head -1)
+          KEY=$(grep -oP 'const SUPABASE_ANON_KEY="\K[^"]+' index.html | head -1)
+          if [ -z "$URL" ] || [ -z "$KEY" ]; then
+            echo "No encontré la conexión de Supabase en index.html"; exit 1
+          fi
+          revisar () {
+            code=$(curl -s -o /tmp/resp.txt -w "%{http_code}" --max-time 60 \
+              -H "apikey: $KEY" -H "Authorization: Bearer $KEY" "$URL$1")
+            echo "$1 -> HTTP $code"
+            if [ "$code" != "200" ]; then
+              head -c 300 /tmp/resp.txt; echo
+              echo "::error::La base de datos no respondió bien (HTTP $code). Revisa en supabase.com si el proyecto está pausado."
+              exit 1
+            fi
+          }
+          revisar "/auth/v1/health"
+          revisar "/rest/v1/empresas?select=id&limit=1"
+          echo "Base de datos activa."
+
+      - name: Evitar que GitHub desactive esta tarea
+        # GitHub apaga las tareas programadas de repositorios sin cambios en 60 días.
+        # Volver a habilitarla en cada ejecución reinicia ese conteo.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/mantener-activo.yml/enable" || true
